@@ -6,9 +6,8 @@
 //! requested — so a 100-command AI batch is ONE Ctrl+Z for the human, and
 //! every call lands in the live activity log.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
@@ -50,7 +49,9 @@ pub struct OpOutcome {
 }
 
 /// A tool factory: turn `args_json` into a concrete [`EngineCommand`].
-pub type ToolFactory = Rc<dyn Fn(&str) -> Result<Box<dyn EngineCommand>, String>>;
+/// `Send + Sync` so the whole plane can cross threads (the M3 transport
+/// serves it from a tokio runtime).
+pub type ToolFactory = Arc<dyn Fn(&str) -> Result<Box<dyn EngineCommand>, String> + Send + Sync>;
 
 /// The in-process MCP control plane over the engine's command bus.
 pub struct ControlPlane {
@@ -92,7 +93,7 @@ impl ControlPlane {
     #[must_use]
     pub fn with_scene(name: impl Into<String>) -> Self {
         let mut plane = Self::new();
-        plane.scene = Some(Rc::new(RefCell::new(SceneDocument::new(name))));
+        plane.scene = Some(Arc::new(Mutex::new(SceneDocument::new(name))));
         plane
     }
 
@@ -298,7 +299,7 @@ impl ControlPlane {
         let Some(scene) = &self.scene else {
             return json!({ "name": Value::Null, "entities": [] });
         };
-        let scene = scene.borrow();
+        let scene = scene.lock().expect("scene");
         let entities: Vec<Value> = scene
             .entities
             .iter()
@@ -404,24 +405,7 @@ impl ControlPlane {
             commands.push(BatchCommand { tool, args_json });
         }
         let (result, outcomes) = self.batch_execute(&commands, atomic);
-        let operations: Vec<Value> = outcomes
-            .iter()
-            .map(|outcome| {
-                json!({
-                    "tool": outcome.tool,
-                    "applied": outcome.applied,
-                    "reason": outcome.reason,
-                })
-            })
-            .collect();
-        Ok(json!({
-            "applied": result.applied,
-            "rejected": result.rejected,
-            "aborted": result.aborted,
-            "total": result.total(),
-            "fully_applied": result.fully_applied(),
-            "operations": operations,
-        }))
+        Ok(batch_json(&result, &outcomes))
     }
 
     fn history_status(&self, changed: bool) -> Value {
@@ -477,6 +461,30 @@ impl ControlPlane {
             .collect();
         json!({ "entries": entries })
     }
+}
+
+/// The shared JSON shape for batch results — used by both the in-process
+/// `batch_execute` RPC and the MCP transport's tool calls.
+#[must_use]
+pub fn batch_json(result: &BatchResult, outcomes: &[OpOutcome]) -> Value {
+    let operations: Vec<Value> = outcomes
+        .iter()
+        .map(|outcome| {
+            json!({
+                "tool": outcome.tool,
+                "applied": outcome.applied,
+                "reason": outcome.reason,
+            })
+        })
+        .collect();
+    json!({
+        "applied": result.applied,
+        "rejected": result.rejected,
+        "aborted": result.aborted,
+        "total": result.total(),
+        "fully_applied": result.fully_applied(),
+        "operations": operations,
+    })
 }
 
 /// Short activity-log summary for one result value.
@@ -783,7 +791,7 @@ mod tests {
     #[test]
     fn register_tool_rejects_duplicates_and_bad_schemas() {
         let mut plane = ControlPlane::new();
-        let scene = SharedScene::new(RefCell::new(SceneDocument::new("s")));
+        let scene = SharedScene::new(Mutex::new(SceneDocument::new("s")));
         assert!(plane.register_tool(TOOL_SPAWN_ENTITY, scene_tools::spawn_factory(&scene)));
         assert!(!plane.register_tool(TOOL_SPAWN_ENTITY, scene_tools::spawn_factory(&scene)));
         let broken = ToolSpec {

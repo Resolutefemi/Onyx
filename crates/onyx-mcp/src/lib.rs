@@ -21,17 +21,22 @@
 //!   mutating a shared [`onyx_core::SceneDocument`] through reversible
 //!   apply/revert pairs.
 //!
-//! Still ahead in M3: the `rmcp` JSON-RPC transport over IPC/stdio
-//! (`tools/list`, `resources/list`, `prompts/list`), headless simulation
-//! queries (`step_frames`, raycasts, bounds), and ghost-preview approval
-//! mode.
+//! The `rmcp` transport landed too ([`transport`]): a [`PlaneServer`]
+//! `ServerHandler` mapping MCP `tools/list` (registry + control tools),
+//! `tools/call` (one atomic command per call, or undo/redo/state) and
+//! `resources/read` (`onyx://world/state`, `onyx://activity/log`) onto
+//! the plane — served over stdio by the `onyx-mcp-stdio` binary and
+//! verified against a real rmcp client over a duplex transport.
+//! Still ahead in M3: headless simulation queries (`step_frames`,
+//! raycasts, bounds) and ghost-preview approval mode.
 
 pub mod plane;
 pub mod rpc;
 pub mod scene_tools;
 pub mod tools;
+pub mod transport;
 
-pub use plane::{ControlPlane, OpOutcome, ToolFactory, ACTIVITY_CAPACITY};
+pub use plane::{batch_json, ControlPlane, OpOutcome, ToolFactory, ACTIVITY_CAPACITY};
 pub use rpc::{
     RpcError, RpcRequest, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
     PARSE_ERROR,
@@ -41,3 +46,7 @@ pub use scene_tools::{
     TOOL_SPAWN_ENTITY,
 };
 pub use tools::{BatchCommand, BatchResult, ToolRegistry, ToolSpec};
+pub use transport::{
+    PlaneServer, ACTIVITY_LOG_URI, CONTROL_TOOLS, TOOL_ACTIVITY_LOG, TOOL_HISTORY_REDO,
+    TOOL_HISTORY_UNDO, TOOL_WORLD_STATE, WORLD_STATE_URI,
+};

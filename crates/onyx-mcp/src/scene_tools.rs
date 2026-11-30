@@ -4,8 +4,7 @@
 //! through reversible apply/revert pairs, so every AI mutation joins the
 //! same undo history as human edits.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
@@ -15,8 +14,9 @@ use onyx_reflect::FieldValue;
 use crate::plane::ToolFactory;
 use crate::tools::ToolSpec;
 
-/// Shared scene handle the built-in tools close over.
-pub type SharedScene = Rc<RefCell<SceneDocument>>;
+/// Shared scene handle the built-in tools close over (`Send + Sync`, so
+/// commands built from it can cross threads).
+pub type SharedScene = Arc<Mutex<SceneDocument>>;
 
 /// `spawn_entity` tool spec.
 pub const TOOL_SPAWN_ENTITY: ToolSpec = ToolSpec {
@@ -103,7 +103,7 @@ impl EngineCommand for SpawnEntity {
     }
 
     fn apply(&mut self) -> bool {
-        let mut scene = self.scene.borrow_mut();
+        let mut scene = self.scene.lock().expect("scene");
         if scene.entities.iter().any(|entity| entity.id == self.id) {
             return false;
         }
@@ -119,7 +119,7 @@ impl EngineCommand for SpawnEntity {
         if !self.applied {
             return false;
         }
-        let mut scene = self.scene.borrow_mut();
+        let mut scene = self.scene.lock().expect("scene");
         scene.entities.retain(|entity| entity.id != self.id);
         self.applied = false;
         true
@@ -153,7 +153,7 @@ impl EngineCommand for DespawnEntity {
     }
 
     fn apply(&mut self) -> bool {
-        let mut scene = self.scene.borrow_mut();
+        let mut scene = self.scene.lock().expect("scene");
         let Some(position) = scene
             .entities
             .iter()
@@ -169,7 +169,7 @@ impl EngineCommand for DespawnEntity {
         let Some((position, entity)) = self.removed.take() else {
             return false;
         };
-        let mut scene = self.scene.borrow_mut();
+        let mut scene = self.scene.lock().expect("scene");
         let position = position.min(scene.entities.len());
         scene.entities.insert(position, entity);
         true
@@ -216,7 +216,7 @@ impl EngineCommand for SetComponent {
     }
 
     fn apply(&mut self) -> bool {
-        let mut scene = self.scene.borrow_mut();
+        let mut scene = self.scene.lock().expect("scene");
         let Some(entity) = scene
             .entities
             .iter_mut()
@@ -237,7 +237,7 @@ impl EngineCommand for SetComponent {
         if !self.applied {
             return false;
         }
-        let mut scene = self.scene.borrow_mut();
+        let mut scene = self.scene.lock().expect("scene");
         let Some(entity) = scene
             .entities
             .iter_mut()
@@ -327,7 +327,7 @@ pub fn parse_set_component_args(args_json: &str) -> Result<(String, String, Fiel
 #[must_use]
 pub fn spawn_factory(scene: &SharedScene) -> ToolFactory {
     let scene = scene.clone();
-    Rc::new(move |args_json| {
+    Arc::new(move |args_json| {
         let (id, components) = parse_spawn_args(args_json)?;
         Ok(Box::new(SpawnEntity::new(scene.clone(), id, components)))
     })
@@ -337,7 +337,7 @@ pub fn spawn_factory(scene: &SharedScene) -> ToolFactory {
 #[must_use]
 pub fn despawn_factory(scene: &SharedScene) -> ToolFactory {
     let scene = scene.clone();
-    Rc::new(move |args_json| {
+    Arc::new(move |args_json| {
         let id = parse_despawn_args(args_json)?;
         Ok(Box::new(DespawnEntity::new(scene.clone(), id)))
     })
@@ -347,7 +347,7 @@ pub fn despawn_factory(scene: &SharedScene) -> ToolFactory {
 #[must_use]
 pub fn set_component_factory(scene: &SharedScene) -> ToolFactory {
     let scene = scene.clone();
-    Rc::new(move |args_json| {
+    Arc::new(move |args_json| {
         let (id, key, value) = parse_set_component_args(args_json)?;
         Ok(Box::new(SetComponent::new(scene.clone(), id, key, value)))
     })
@@ -358,9 +358,10 @@ mod tests {
     use super::*;
 
     fn scene_with(id: &str) -> SharedScene {
-        let scene = SharedScene::new(RefCell::new(SceneDocument::new("test")));
+        let scene = SharedScene::new(Mutex::new(SceneDocument::new("test")));
         scene
-            .borrow_mut()
+            .lock()
+            .expect("scene")
             .entities
             .push(EntityTemplate::leaf(id, ComponentMap::new()));
         scene
@@ -373,9 +374,9 @@ mod tests {
         assert!(!command.apply(), "duplicate id refused");
         let mut command = SpawnEntity::new(scene.clone(), "b", ComponentMap::new());
         assert!(command.apply());
-        assert_eq!(scene.borrow().entities.len(), 2);
+        assert_eq!(scene.lock().expect("scene").entities.len(), 2);
         assert!(command.revert());
-        assert_eq!(scene.borrow().entities.len(), 1);
+        assert_eq!(scene.lock().expect("scene").entities.len(), 1);
         assert!(!command.revert(), "nothing left to revert");
     }
 
@@ -383,14 +384,15 @@ mod tests {
     fn despawn_restores_position_on_revert() {
         let scene = scene_with("first");
         scene
-            .borrow_mut()
+            .lock()
+            .expect("scene")
             .entities
             .push(EntityTemplate::leaf("second", ComponentMap::new()));
         let mut command = DespawnEntity::new(scene.clone(), "first");
         assert!(command.apply());
-        assert_eq!(scene.borrow().entities[0].id, "second");
+        assert_eq!(scene.lock().expect("scene").entities[0].id, "second");
         assert!(command.revert());
-        assert_eq!(scene.borrow().entities[0].id, "first");
+        assert_eq!(scene.lock().expect("scene").entities[0].id, "first");
         // Reverting made the id exist again; a genuinely missing id refuses.
         let mut missing = DespawnEntity::new(scene.clone(), "third");
         assert!(!missing.apply(), "missing id refused");
@@ -400,7 +402,8 @@ mod tests {
     fn set_component_restores_previous_and_absence() {
         let scene = scene_with("hero");
         scene
-            .borrow_mut()
+            .lock()
+            .expect("scene")
             .entities
             .last_mut()
             .expect("entity")
@@ -411,7 +414,9 @@ mod tests {
         assert!(command.apply());
         assert!(command.revert());
         assert_eq!(
-            scene.borrow().entities[0].components.get("hp"),
+            scene.lock().expect("scene").entities[0]
+                .components
+                .get("hp"),
             Some(&FieldValue::F64(10.0))
         );
 
@@ -425,7 +430,9 @@ mod tests {
         let mut remove = SetComponent::new(scene.clone(), "hero", "hp", FieldValue::F64(1.0));
         assert!(remove.apply());
         assert!(insert.revert(), "newly inserted key is removed on revert");
-        assert!(!scene.borrow().entities[0].components.contains_key("name"));
+        assert!(!scene.lock().expect("scene").entities[0]
+            .components
+            .contains_key("name"));
     }
 
     #[test]

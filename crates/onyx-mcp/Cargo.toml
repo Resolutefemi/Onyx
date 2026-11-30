@@ -11,4 +11,6 @@ authors.workspace = true
 [dependencies]
 onyx-core.workspace = true
 onyx-reflect.workspace = true
+rmcp = { workspace = true, features = ["transport-io", "client"] }
+tokio.workspace = true
 serde_json.workspace = true

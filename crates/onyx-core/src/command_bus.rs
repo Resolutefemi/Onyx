@@ -13,8 +13,9 @@ use std::fmt::Debug;
 ///
 /// Implementors own whatever state they need to apply and revert themselves;
 /// the bus only tracks ordering and history. `name` doubles as the MCP tool id
-/// once the command is exposed to agents (M3).
-pub trait EngineCommand: Debug {
+/// once the command is exposed to agents (M3). Commands must be `Send + Sync`
+/// so the control plane can route them from any thread.
+pub trait EngineCommand: Debug + Send + Sync {
     /// Stable machine-readable command name.
     fn name(&self) -> &'static str;
 
