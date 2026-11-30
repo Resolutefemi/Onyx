@@ -146,7 +146,10 @@ fn main() {
 
     let mut graph = RenderGraph::new();
     for (name, reads, writes) in [
-        ("scene", &[][..], &["scene"][..]),
+        // Sprites sample a texture (tint × texel): paint a small white
+        // source first so the tints come out as authored.
+        ("paint", &[][..], &["white"][..]),
+        ("scene", &["white"], &["scene"]),
         ("glow-h", &["scene"], &["glow-h"]),
         ("glow-v", &["glow-h"], &["glow-v"]),
     ] {
@@ -160,11 +163,13 @@ fn main() {
     }
 
     let resources = [
+        ResourceSpec::new("white", 4, 4),
         ResourceSpec::new("scene", WIDTH, HEIGHT),
         ResourceSpec::new("glow-h", WIDTH, HEIGHT),
         ResourceSpec::new("glow-v", WIDTH, HEIGHT),
     ];
     let kinds = |name: &str| match name {
+        "paint" => Some(PassKind::Clear([1.0, 1.0, 1.0, 1.0])),
         "scene" => Some(PassKind::Sprites2d {
             sprites: scene_sprites(),
             background: [0.02, 0.03, 0.06, 1.0],
@@ -186,7 +191,8 @@ fn main() {
     for (name, frame) in &frames {
         let file_name = match *name {
             "scene" => "engine_frame.png",
-            _ => "engine_glow.png",
+            "glow-v" => "engine_glow.png",
+            _ => continue, // the white paint source is internal
         };
         let path = out_dir.join(file_name);
         write_png(&path, frame.width, frame.height, &frame.pixels);
