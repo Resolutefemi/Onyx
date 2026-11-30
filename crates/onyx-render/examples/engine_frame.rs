@@ -136,6 +136,7 @@ fn main() {
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    std::fs::create_dir_all(&out_dir).expect("create output directory");
     let renderer = match Renderer::try_new(&RendererConfig::default()) {
         Ok(renderer) => renderer,
         Err(error) => {
