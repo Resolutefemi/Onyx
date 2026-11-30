@@ -1,0 +1,26 @@
+name: QA Frame
+
+# Renders the offscreen visual-QA frame (`onyx-render/examples/engine_frame`)
+# on a mesa-equipped runner — this sandbox has no GPU adapter — and uploads
+# the PNGs as an artifact. Dispatch: gh workflow run qa-frame.yml
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  render:
+    name: Render engine frame
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Render the dusk-city QA frame + glow chain
+        run: cargo run -p onyx-render --example engine_frame -- frame
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-frames
+          path: frame/*.png
+          if-no-files-found: error
