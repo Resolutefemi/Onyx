@@ -224,8 +224,10 @@ fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
     ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA, no interlace
+    let mut idat = Vec::with_capacity(body.len() + 16);
+    push_stored_zlib(&mut idat, &body);
     push_chunk(&mut png, b"IHDR", &ihdr);
-    push_stored_zlib(&mut png, &body);
+    push_chunk(&mut png, b"IDAT", &idat);
     push_chunk(&mut png, b"IEND", &[]);
 
     std::fs::write(path, &png).expect("write png");
@@ -250,12 +252,15 @@ fn push_chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 /// zlib stream with stored (uncompressed) deflate blocks, ≤ 65535 bytes each.
 fn push_stored_zlib(png: &mut Vec<u8>, raw: &[u8]) {
     png.extend_from_slice(&[0x78, 0x01]); // zlib header, fastest deflate
-    for chunk in raw.chunks(65_535) {
-        let last = chunk.len() != 65_535 || chunk.len() == raw.len();
-        png.push(u8::from(last));
+    let mut offset = 0;
+    while offset < raw.len() {
+        let end = (offset + 65_535).min(raw.len());
+        let chunk = &raw[offset..end];
+        png.push(u8::from(end == raw.len()));
         png.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
         png.extend_from_slice(&(!(chunk.len() as u16)).to_le_bytes());
         png.extend_from_slice(chunk);
+        offset = end;
     }
     let mut a: u32 = 1;
     let mut b: u32 = 0;
